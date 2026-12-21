@@ -20,10 +20,13 @@
 #define DOWN_ANGLE3  (4.0f / (3.141592f * GEAR_D) * 360.0f)
 #define DOWN_ANGLE4  (4.0f / (3.141592f * GEAR_D) * 360.0f)
 
-#define RESET_ANGLE  (20.0f / (3.141592f * GEAR_D) * 360.0f)
+#define RESET_ANGLE  (30.0f / (3.141592f * GEAR_D) * 360.0f)
 
-#define GUIDE_FORWARD_ANGLE -85.0f / (3.141592f * GEAR_D) * 360.0f
+#define GUIDE_FORWARD_ANGLE -75.0f / (3.141592f * GEAR_D) * 360.0f
 #define GUIDE_BACKWARD_ANGLE 75.0f / (3.141592f * GEAR_D) * 360.0f
+
+#define GUIDE_FORWARD_DOWN_ANGLE -50.0f / (3.141592f * GEAR_D) * 360.0f
+#define GUIDE_BACKWARD_DOWN_ANGLE 50.0f / (3.141592f * GEAR_D) * 360.0f
 
 /* 电流指令变化率限制：每周期（1 ms）最多变化多少 mA，上升 / 下降分开给。
  *   上升 500 mA/ms ：0 → 7 A 约 14 ms，起动力矩是斜着加上去的，不顿；
@@ -88,7 +91,7 @@ void chassis_rise_init(){
     PID_init(&chassis_in_pid[3], 4.0f, 0.30f, 0.0f);
 //----------------------------------------------------------
     PID_init(&guide_out_pid[0], 10.0f,0.0f, 0.0f);
-    PID_init(&guide_in_pid[0], 4.0f, 0.5f, 0.0f);
+    PID_init(&guide_in_pid[0], 4.0f, 0.1f, 0.0f);
 
     /* 上电 / 重新初始化：电流与目标基准清零，从当前位置平滑起步 */
     for (uint8_t i = 0u; i < (uint8_t)APP_M2006_NUM; i++)
@@ -297,6 +300,10 @@ void guide_backward(){
 
 void guide_reset(){
     guide_angle_set(0.0f);
+}
+
+void guide_forwar_down(){
+    guide_angle_set(GUIDE_FORWARD_DOWN_ANGLE);
 }
 
 void guide_pid(){

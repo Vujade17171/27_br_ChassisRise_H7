@@ -19,6 +19,8 @@ void chassis_down_all();
 void chassis_down_1_2();
 void chassis_down_3_4();
 
+void chassis_reset_all();
+
 void chassis_pid();
 
 
@@ -27,6 +29,8 @@ void guide_forward();
 void guide_backward();
 
 void guide_reset();
+
+void guide_forwar_down();
 
 void guide_pid();
 
