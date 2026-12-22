@@ -884,6 +884,16 @@
               <FilePath>..\ser\dev\M2006_motor.h</FilePath>
             </File>
             <File>
+              <FileName>M3508_motor.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\ser\dev\M3508_motor.c</FilePath>
+            </File>
+            <File>
+              <FileName>M3508_motor.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\ser\dev\M3508_motor.h</FilePath>
+            </File>
+            <File>
               <FileName>chassis_alg.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\ser\algo\chassis_alg.c</FilePath>

@@ -5,13 +5,9 @@
  *   允许依赖：bsp（注册接收者）、ser/dev 的各驱动、common
  *   禁止依赖：任何 app 全局变量
  *
- * 这是本次分层最关键的一处改动：
- *   旧工程的 Mycan.c 属于 bsp 层，却 extern 引用 app 层（Task/leg_task.c）的
- *   电机句柄数组，形成 bsp -> app 的反向依赖与环状依赖。
- *   现在改为【依赖注入 + 注册回调】：
- *     1) CAN_Router_Init()        把自己注册为 bsp 的接收者；
- *     2) CAN_Router_BindAk/El05() 由 app 在初始化时把句柄数组交进来；
- *   路由器从此不认识任何全局变量，bsp 也不再认识上层。
+ * 每条总线共用一个 BSP 接收回调，标准帧交给 M2006 / M3508，扩展帧交给 VESC。
+ * 先初始化句柄和路由并绑定，再调用 BSP_CAN_Init 开启接收，避免漏掉首帧。
+ * 同一总线的 1~4、5~8 两组控制帧各自只能由一种电机驱动发送。
  *****************************************************************************/
 #ifndef __CAN_ROUTER_H
 #define __CAN_ROUTER_H
@@ -19,39 +15,35 @@
 #include <stdint.h>
 #include "bsp_can.h"
 #include "M2006_motor.h"
+#include "M3508_motor.h"
 #include "vesc_motor.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* 初始化：注册为 bsp_can 的接收者（应在 BSP_CAN_Init 之后调用）。
- * 同时清空之前的 M2006 绑定，方便重复初始化。 */
-int32_t M2006_CAN_Router_Init(bsp_can_bus_t bus);//M2006
-
-/* 绑定一组 M2006 句柄（依赖注入）。可以【多次调用】把多组数组绑到同一条总线，
- * 一帧反馈会依次在每一组里按 ID 找对应电机：
- *     CAN_Router_M2006(chassis_motor, 4);   // ID 1~4
- *     CAN_Router_M2006(guide_motor,   1);   // ID 5
- * 最多 M2006_ROUTER_MAX_SEG 组（can_router.c 里配）。
- * 返回 SER_OK / SER_ERR_PARAM（空指针）/ SER_ERR_LIMIT（组数超上限）。 */
-int32_t CAN_Router_M2006(M2006_Motor *motors, uint8_t count);//M2006
-
-/* 清空所有 M2006 绑定（一般不需要，Init 里会自动清）。 */
+/* M2006 / M3508 各自的 Init 只重置本总线绑定，Clear 清空本型号所有总线绑定。
+ * 每个型号每条总线最多绑定 4 段。参数非法返回 SER_ERR_PARAM，段数超限返回
+ * SER_ERR_LIMIT，重复 ID 或与另一型号共用控制帧返回 SER_ERR_STATE。
+ * 上层应检查绑定结果，绑定失败时不要发送该组电流。 */
+int32_t M2006_CAN_Router_Init(bsp_can_bus_t bus);
+int32_t CAN_Router_M2006(M2006_Motor *motors, uint8_t count);
 void CAN_Router_M2006_Clear(void);
 
+int32_t M3508_CAN_Router_Init(bsp_can_bus_t bus);
+int32_t CAN_Router_M3508(M3508_Motor *motors, uint8_t count);
+void CAN_Router_M3508_Clear(void);
 
+int32_t VESC_CAN_Router_Init(bsp_can_bus_t bus);
+int32_t CAN_Router_VESC(VESC_Motor *motors, uint8_t count);
 
-int32_t VESC_CAN_Router_Init(bsp_can_bus_t bus);//VESC
-
-/* 绑定电机句柄数组（依赖注入）。绑定之前收到的帧会被丢弃，仅计数。 */
-int32_t CAN_Router_VESC(VESC_Motor *motors, uint8_t count);//VESC
-
-/* 获取收到并成功解析的帧总数（上电等待驱动板反馈时用它判断"是否已有通信"） */
+/* BSP 接收帧总数，包含未匹配到电机的帧。 */
+uint32_t CAN_Router_GetFrameCount(bsp_can_bus_t bus);
 
 void M2006_CAN_Router_OnFrame(bsp_can_bus_t bus, uint32_t id, uint32_t id_type,
-                        const uint8_t *data, uint8_t len);
-        
+                              const uint8_t *data, uint8_t len);
+void M3508_CAN_Router_OnFrame(bsp_can_bus_t bus, uint32_t id, uint32_t id_type,
+                              const uint8_t *data, uint8_t len);
 void VESC_CAN_Router_OnFrame(bsp_can_bus_t bus, uint32_t id, uint32_t id_type,
                              const uint8_t *data, uint8_t len);
 

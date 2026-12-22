@@ -2,8 +2,6 @@
 #include "main.h"        /* SystemCoreClock（测周期用）        */
 #include "osal_time.h"
 #include "osal_task.h"   /* OSAL_Task_DelayUntil：严格周期节拍 */
-#include "M2006_motor.h"
-#include "can_router.h"
 #include "chassis_rise.h"
 #include "chassis_alg.h"
 #include "remote.h"
@@ -46,8 +44,6 @@ chassis_task_state_t chassis_step_state = CHASSIS_TASK_IDLE;   /* 当前台阶�
 chassis_auth_t       chassis_auth       = CHASSIS_AUTH_MAIN;   /* 底盘控制权归属   */
 
 ChassisVelocity chassis_velocity = {0.0f, 0.0f, 0.0f}; //x向前，y向左，yaw逆时针
-extern M2006_Motor chassis_motor[4];
-extern M2006_Motor guide_motor[1];
 
 RemoteControlData_t rc;                   
 
@@ -121,241 +117,241 @@ void chassis_task(void *argument)
         //上台阶任务
         //向前上：状态机处于 CHASSIS_TASK_FWD_UP 时整段流程都由这里接管
 
-        if(chassis_step_state == CHASSIS_TASK_FWD_UP)
-        {   
-            chassis_auth = CHASSIS_AUTH_STEP;
-            while(1){
-                chassis_up_all();
-                chassis_pid();
-                guide_pid();
-                STEP_LOOP_DELAY();          /* 让出 CPU */
-                if(chassis_motor[0].RxData.Total_Output_Angle_Deg < -600.0f){
-                    break;
-                }
-            }
-            while(1){
-                guide_forward();
-                guide_pid();
-                chassis_pid();
-                Light_Signal_Update();
-                chassis_speedset(FORWARD_SPEED,0.0f,0.0f);
-                chassis_speedsend(chassis_velocity);
-                while(Light_Signal_Get(LIGHT_SIGNAL_CH1)==0 && guide_motor[0].RxData.Total_Output_Angle_Deg <-170.0f){//待调
-                    chassis_down_3_4();
-                    guide_pid();
-                    chassis_pid();
-                    chassis_speedset(0.2f,0.0f,0.0f);
-                    chassis_speedsend(chassis_velocity);
-                    Light_Signal_Update();
-                    STEP_LOOP_DELAY();      /* 让出 CPU */
-                    while(Light_Signal_Get(LIGHT_SIGNAL_CH2)==0){
-                        guide_backward();
-                        guide_pid();
-                        chassis_speedset(FORWARD_SPEED,0.0f,0.0f);
-                        chassis_pid();
-                        chassis_speedsend(chassis_velocity);
-                        Light_Signal_Update();
-                        STEP_LOOP_DELAY();  /* 让出 CPU */
-                        while(Light_Signal_Get(LIGHT_SIGNAL_CH3)==0){
-                            chassis_down_1_2();
-                            chassis_speedset(0.2f,0.0f,0.0f);
-                            guide_pid();
-                            chassis_pid();
-                            chassis_speedsend(chassis_velocity);
-                            Light_Signal_Update();
-                            STEP_LOOP_DELAY();  /* 让出 CPU */
-                            while (Light_Signal_Get(LIGHT_SIGNAL_CH4)==0)
-                            {
-                                guide_reset();
-                                guide_pid();
-                                chassis_pid();
-                                chassis_speedset(0.0f,0.0f,0.0f);
-                                chassis_speedsend(chassis_velocity);
-                                STEP_LOOP_DELAY();  /* 让出 CPU */
-                                chassis_step_state = CHASSIS_TASK_IDLE;   /* 向前上完成 */
-                                break;
-                            }
-                            if(chassis_step_state == CHASSIS_TASK_IDLE){
-                                chassis_speedsend(chassis_velocity);
-                                break;
-                            }
-                        }
-                        if(chassis_step_state == CHASSIS_TASK_IDLE){
-                            chassis_speedsend(chassis_velocity);
-                            break;
-                        }
-                    }
-                    if(chassis_step_state == CHASSIS_TASK_IDLE){
-                        chassis_speedsend(chassis_velocity);
-                        break;
-                    }
-                }
-                if(chassis_step_state == CHASSIS_TASK_IDLE){
-                    chassis_speedsend(chassis_velocity);
-                    break;
-                }
-                STEP_LOOP_DELAY();          /* 让出 CPU：CH1 已满足时这层也会空转 */
-            }    
-            chassis_auth = CHASSIS_AUTH_MAIN;
-        }
-        
-        //向后上
+//        if(chassis_step_state == CHASSIS_TASK_FWD_UP)
+//        {   
+//            chassis_auth = CHASSIS_AUTH_STEP;
+//            while(1){
+//                chassis_up_all();
+//                chassis_pid();
+//                guide_pid();
+//                STEP_LOOP_DELAY();          /* 让出 CPU */
+//                if(chassis_motor[0].RxData.Total_Output_Angle_Deg < -600.0f){
+//                    break;
+//                }
+//            }
+//            while(1){
+//                guide_forward();
+//                guide_pid();
+//                chassis_pid();
+//                Light_Signal_Update();
+//                chassis_speedset(FORWARD_SPEED,0.0f,0.0f);
+//                chassis_speedsend(chassis_velocity);
+//                while(Light_Signal_Get(LIGHT_SIGNAL_CH1)==0 && guide_motor[0].RxData.Total_Output_Angle_Deg <-170.0f){//待调
+//                    chassis_down_3_4();
+//                    guide_pid();
+//                    chassis_pid();
+//                    chassis_speedset(0.2f,0.0f,0.0f);
+//                    chassis_speedsend(chassis_velocity);
+//                    Light_Signal_Update();
+//                    STEP_LOOP_DELAY();      /* 让出 CPU */
+//                    while(Light_Signal_Get(LIGHT_SIGNAL_CH2)==0){
+//                        guide_backward();
+//                        guide_pid();
+//                        chassis_speedset(FORWARD_SPEED,0.0f,0.0f);
+//                        chassis_pid();
+//                        chassis_speedsend(chassis_velocity);
+//                        Light_Signal_Update();
+//                        STEP_LOOP_DELAY();  /* 让出 CPU */
+//                        while(Light_Signal_Get(LIGHT_SIGNAL_CH3)==0){
+//                            chassis_down_1_2();
+//                            chassis_speedset(0.2f,0.0f,0.0f);
+//                            guide_pid();
+//                            chassis_pid();
+//                            chassis_speedsend(chassis_velocity);
+//                            Light_Signal_Update();
+//                            STEP_LOOP_DELAY();  /* 让出 CPU */
+//                            while (Light_Signal_Get(LIGHT_SIGNAL_CH4)==0)
+//                            {
+//                                guide_reset();
+//                                guide_pid();
+//                                chassis_pid();
+//                                chassis_speedset(0.0f,0.0f,0.0f);
+//                                chassis_speedsend(chassis_velocity);
+//                                STEP_LOOP_DELAY();  /* 让出 CPU */
+//                                chassis_step_state = CHASSIS_TASK_IDLE;   /* 向前上完成 */
+//                                break;
+//                            }
+//                            if(chassis_step_state == CHASSIS_TASK_IDLE){
+//                                chassis_speedsend(chassis_velocity);
+//                                break;
+//                            }
+//                        }
+//                        if(chassis_step_state == CHASSIS_TASK_IDLE){
+//                            chassis_speedsend(chassis_velocity);
+//                            break;
+//                        }
+//                    }
+//                    if(chassis_step_state == CHASSIS_TASK_IDLE){
+//                        chassis_speedsend(chassis_velocity);
+//                        break;
+//                    }
+//                }
+//                if(chassis_step_state == CHASSIS_TASK_IDLE){
+//                    chassis_speedsend(chassis_velocity);
+//                    break;
+//                }
+//                STEP_LOOP_DELAY();          /* 让出 CPU：CH1 已满足时这层也会空转 */
+//            }    
+//            chassis_auth = CHASSIS_AUTH_MAIN;
+//        }
+//        
+//        //向后上
 
 
-        if(chassis_step_state == CHASSIS_TASK_BWD_UP)
-        {
-            chassis_auth = CHASSIS_AUTH_STEP;
-            while(1){
-                chassis_up_all();
-                chassis_pid();
-                guide_pid();
-                STEP_LOOP_DELAY();          /* 让出 CPU */
-                if(chassis_motor[0].RxData.Total_Output_Angle_Deg < -600.0f){
-                    break;
-                }
-            }
-            while(1){
-                guide_backward();
-                guide_pid();
-                chassis_pid();
-                Light_Signal_Update();
-                chassis_speedset(-FORWARD_SPEED,0.0f,0.0f);
-                chassis_speedsend(chassis_velocity);
-                while(Light_Signal_Get(LIGHT_SIGNAL_CH4)==0 && guide_motor[0].RxData.Total_Output_Angle_Deg > 170.0f){//待调
-                    chassis_down_1_2();
-                    guide_pid();
-                    chassis_pid();
-                    chassis_speedset(-0.2f,0.0f,0.0f);
-                    chassis_speedsend(chassis_velocity);
-                    Light_Signal_Update();
-                    STEP_LOOP_DELAY();      /* 让出 CPU */
-                    while(Light_Signal_Get(LIGHT_SIGNAL_CH3)==0){
-                        guide_forward();
-                        guide_pid();
-                        chassis_speedset(-FORWARD_SPEED,0.0f,0.0f);
-                        chassis_pid();
-                        chassis_speedsend(chassis_velocity);
-                        Light_Signal_Update();
-                        STEP_LOOP_DELAY();  /* 让出 CPU */
-                        while(Light_Signal_Get(LIGHT_SIGNAL_CH2)==0){
-                            chassis_down_3_4();
-                            chassis_speedset(-0.2f,0.0f,0.0f);
-                            guide_pid();
-                            chassis_pid();
-                            chassis_speedsend(chassis_velocity);
-                            Light_Signal_Update();
-                            STEP_LOOP_DELAY();  /* 让出 CPU */
-                            while (Light_Signal_Get(LIGHT_SIGNAL_CH1)==0)
-                            {
-                                guide_reset();
-                                guide_pid();
-                                chassis_pid();
-                                chassis_speedset(0.0f,0.0f,0.0f);
-                                chassis_speedsend(chassis_velocity);
-                                STEP_LOOP_DELAY();  /* 让出 CPU */
-                                chassis_step_state = CHASSIS_TASK_IDLE;   /* 向后上完成 */
-                                break;
-                            }
-                            if(chassis_step_state == CHASSIS_TASK_IDLE){
-                                chassis_speedsend(chassis_velocity);
-                                break;
-                            }
-                        }
-                        if(chassis_step_state == CHASSIS_TASK_IDLE){
-                            chassis_speedsend(chassis_velocity);
-                            break;
-                        }
-                    }
-                    if(chassis_step_state == CHASSIS_TASK_IDLE){
-                        chassis_speedsend(chassis_velocity);
-                        break;
-                    }
-                }
-                if(chassis_step_state == CHASSIS_TASK_IDLE){
-                    chassis_speedsend(chassis_velocity);
-                    break;
-                }
-                STEP_LOOP_DELAY();          /* 让出 CPU：CH1 已满足时这层也会空转 */
-            }            
-            chassis_auth = CHASSIS_AUTH_MAIN;
-        }
+//        if(chassis_step_state == CHASSIS_TASK_BWD_UP)
+//        {
+//            chassis_auth = CHASSIS_AUTH_STEP;
+//            while(1){
+//                chassis_up_all();
+//                chassis_pid();
+//                guide_pid();
+//                STEP_LOOP_DELAY();          /* 让出 CPU */
+//                if(chassis_motor[0].RxData.Total_Output_Angle_Deg < -600.0f){
+//                    break;
+//                }
+//            }
+//            while(1){
+//                guide_backward();
+//                guide_pid();
+//                chassis_pid();
+//                Light_Signal_Update();
+//                chassis_speedset(-FORWARD_SPEED,0.0f,0.0f);
+//                chassis_speedsend(chassis_velocity);
+//                while(Light_Signal_Get(LIGHT_SIGNAL_CH4)==0 && guide_motor[0].RxData.Total_Output_Angle_Deg > 170.0f){//待调
+//                    chassis_down_1_2();
+//                    guide_pid();
+//                    chassis_pid();
+//                    chassis_speedset(-0.2f,0.0f,0.0f);
+//                    chassis_speedsend(chassis_velocity);
+//                    Light_Signal_Update();
+//                    STEP_LOOP_DELAY();      /* 让出 CPU */
+//                    while(Light_Signal_Get(LIGHT_SIGNAL_CH3)==0){
+//                        guide_forward();
+//                        guide_pid();
+//                        chassis_speedset(-FORWARD_SPEED,0.0f,0.0f);
+//                        chassis_pid();
+//                        chassis_speedsend(chassis_velocity);
+//                        Light_Signal_Update();
+//                        STEP_LOOP_DELAY();  /* 让出 CPU */
+//                        while(Light_Signal_Get(LIGHT_SIGNAL_CH2)==0){
+//                            chassis_down_3_4();
+//                            chassis_speedset(-0.2f,0.0f,0.0f);
+//                            guide_pid();
+//                            chassis_pid();
+//                            chassis_speedsend(chassis_velocity);
+//                            Light_Signal_Update();
+//                            STEP_LOOP_DELAY();  /* 让出 CPU */
+//                            while (Light_Signal_Get(LIGHT_SIGNAL_CH1)==0)
+//                            {
+//                                guide_reset();
+//                                guide_pid();
+//                                chassis_pid();
+//                                chassis_speedset(0.0f,0.0f,0.0f);
+//                                chassis_speedsend(chassis_velocity);
+//                                STEP_LOOP_DELAY();  /* 让出 CPU */
+//                                chassis_step_state = CHASSIS_TASK_IDLE;   /* 向后上完成 */
+//                                break;
+//                            }
+//                            if(chassis_step_state == CHASSIS_TASK_IDLE){
+//                                chassis_speedsend(chassis_velocity);
+//                                break;
+//                            }
+//                        }
+//                        if(chassis_step_state == CHASSIS_TASK_IDLE){
+//                            chassis_speedsend(chassis_velocity);
+//                            break;
+//                        }
+//                    }
+//                    if(chassis_step_state == CHASSIS_TASK_IDLE){
+//                        chassis_speedsend(chassis_velocity);
+//                        break;
+//                    }
+//                }
+//                if(chassis_step_state == CHASSIS_TASK_IDLE){
+//                    chassis_speedsend(chassis_velocity);
+//                    break;
+//                }
+//                STEP_LOOP_DELAY();          /* 让出 CPU：CH1 已满足时这层也会空转 */
+//            }            
+//            chassis_auth = CHASSIS_AUTH_MAIN;
+//        }
 
-        //向前下
-        // if(rc.left_gear==2 && rc.right_gear==1){
-        //     chassis_step_state = CHASSIS_TASK_FWD_DOWN;
-        // }
-        // else if(rc.left_gear==2 && rc.right_gear==2){
-        if(rc.left_gear==2 && rc.right_gear==1){
-            chassis_step_state = CHASSIS_TASK_FWD_DOWN;
-        }
-        else if(rc.left_gear==2 && rc.right_gear==2){       
-        if(chassis_step_state == CHASSIS_TASK_FWD_DOWN){
-            chassis_auth = CHASSIS_AUTH_STEP;
-            while(1){
-                chassis_down_all();
-                guide_forwar_down();
-                chassis_speedset(FORWARD_SPEED,0.0f,0.0f);
-                chassis_speedsend(chassis_velocity);
-                chassis_pid();
-                guide_pid();
-                Light_Signal_Update();
-                STEP_LOOP_DELAY();          /* 让出 CPU */
-                while(Light_Signal_Get(LIGHT_SIGNAL_CH2)==1){
-                    chassis_up_3_4();
-                    chassis_speedsend(chassis_velocity);
-                    chassis_pid();
-                    guide_pid();
-                    Light_Signal_Update();
-                    STEP_LOOP_DELAY();          /* 让出 CPU */
-                    while(Light_Signal_Get(LIGHT_SIGNAL_CH3)==1){
-                        guide_backward();
-                        chassis_speedsend(chassis_velocity);
-                        chassis_pid();
-                        guide_pid(); 
-                        STEP_LOOP_DELAY();          /* 让出 CPU */
-                        Light_Signal_Update();
-                        while(Light_Signal_Get(LIGHT_SIGNAL_CH4)==1){
-                            chassis_up_1_2();
-                            chassis_speedsend(chassis_velocity);
-                            chassis_pid();
-                            guide_pid(); 
-                            STEP_LOOP_DELAY();          /* 让出 CPU */
-                            while(chassis_motor[0].RxData.Total_Output_Angle_Deg < -700.0f){
-                                guide_reset();
-                                chassis_speedsend(chassis_velocity);
-                                chassis_pid();
-                                guide_pid(); 
-                                STEP_LOOP_DELAY();
-                                if(guide_motor[0].RxData.Total_Output_Angle_Deg < 10.0f){
-                                    chassis_step_state = CHASSIS_TASK_IDLE;
-                                    chassis_speedsend(chassis_velocity);
-                                    break;
-                                }
-                            }
-                            if(chassis_step_state == CHASSIS_TASK_IDLE){
-                                chassis_speedsend(chassis_velocity);
-                                break;
-                            }
-                        }
-                        if(chassis_step_state == CHASSIS_TASK_IDLE){
-                            chassis_speedsend(chassis_velocity);
-                            break;
-                        }
-                    }
-                    if(chassis_step_state == CHASSIS_TASK_IDLE){
-                        chassis_speedsend(chassis_velocity);
-                        break;
-                    }
-                }
-                if(chassis_step_state == CHASSIS_TASK_IDLE){
-                    chassis_speedsend(chassis_velocity);
-                    break;
-                }
-            }
-            chassis_auth = CHASSIS_AUTH_MAIN;
-        }
-        }            
-        chassis_reset_all();
+//        //向前下
+//        // if(rc.left_gear==2 && rc.right_gear==1){
+//        //     chassis_step_state = CHASSIS_TASK_FWD_DOWN;
+//        // }
+//        // else if(rc.left_gear==2 && rc.right_gear==2){
+//        if(rc.left_gear==2 && rc.right_gear==1){
+//            chassis_step_state = CHASSIS_TASK_FWD_DOWN;
+//        }
+//        else if(rc.left_gear==2 && rc.right_gear==2){       
+//        if(chassis_step_state == CHASSIS_TASK_FWD_DOWN){
+//            chassis_auth = CHASSIS_AUTH_STEP;
+//            while(1){
+//                chassis_down_all();
+//                guide_forwar_down();
+//                chassis_speedset(FORWARD_SPEED,0.0f,0.0f);
+//                chassis_speedsend(chassis_velocity);
+//                chassis_pid();
+//                guide_pid();
+//                Light_Signal_Update();
+//                STEP_LOOP_DELAY();          /* 让出 CPU */
+//                while(Light_Signal_Get(LIGHT_SIGNAL_CH2)==1){
+//                    chassis_up_3_4();
+//                    chassis_speedsend(chassis_velocity);
+//                    chassis_pid();
+//                    guide_pid();
+//                    Light_Signal_Update();
+//                    STEP_LOOP_DELAY();          /* 让出 CPU */
+//                    while(Light_Signal_Get(LIGHT_SIGNAL_CH3)==1){
+//                        guide_backward();
+//                        chassis_speedsend(chassis_velocity);
+//                        chassis_pid();
+//                        guide_pid(); 
+//                        STEP_LOOP_DELAY();          /* 让出 CPU */
+//                        Light_Signal_Update();
+//                        while(Light_Signal_Get(LIGHT_SIGNAL_CH4)==1){
+//                            chassis_up_1_2();
+//                            chassis_speedsend(chassis_velocity);
+//                            chassis_pid();
+//                            guide_pid(); 
+//                            STEP_LOOP_DELAY();          /* 让出 CPU */
+//                            while(chassis_motor[0].RxData.Total_Output_Angle_Deg < -700.0f){
+//                                guide_reset();
+//                                chassis_speedsend(chassis_velocity);
+//                                chassis_pid();
+//                                guide_pid(); 
+//                                STEP_LOOP_DELAY();
+//                                if(guide_motor[0].RxData.Total_Output_Angle_Deg < 10.0f){
+//                                    chassis_step_state = CHASSIS_TASK_IDLE;
+//                                    chassis_speedsend(chassis_velocity);
+//                                    break;
+//                                }
+//                            }
+//                            if(chassis_step_state == CHASSIS_TASK_IDLE){
+//                                chassis_speedsend(chassis_velocity);
+//                                break;
+//                            }
+//                        }
+//                        if(chassis_step_state == CHASSIS_TASK_IDLE){
+//                            chassis_speedsend(chassis_velocity);
+//                            break;
+//                        }
+//                    }
+//                    if(chassis_step_state == CHASSIS_TASK_IDLE){
+//                        chassis_speedsend(chassis_velocity);
+//                        break;
+//                    }
+//                }
+//                if(chassis_step_state == CHASSIS_TASK_IDLE){
+//                    chassis_speedsend(chassis_velocity);
+//                    break;
+//                }
+//            }
+//            chassis_auth = CHASSIS_AUTH_MAIN;
+//        }
+//        }            
+//        chassis_reset_all();
         chassis_speedsend(chassis_velocity);//合并后注释
         guide_pid();
         chassis_pid();

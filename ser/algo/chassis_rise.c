@@ -1,12 +1,11 @@
 #include "chassis_rise.h"
 #include "can_router.h"
-#include "chassis_alg.h"
+#include "pid.h"
+#include "vofaprint.h"
 
-#define APP_M2006_NUM         4u        //电机数量
 #define APP_VESC_NUM          4u        //VESC电机数量
 
-#define RATIO 36.0f
-#define GEAR_D 48.0f
+#define GEAR_D 52.0f
 
 
 
@@ -15,10 +14,22 @@
 #define RISE_ANGLE3  (310.0f / (3.141592f * GEAR_D) * 360.0f)
 #define RISE_ANGLE4  (310.0f / (3.141592f * GEAR_D) * 360.0f)
 
-#define DOWN_ANGLE1  (4.0f / (3.141592f * GEAR_D) * 360.0f)
-#define DOWN_ANGLE2  (4.0f / (3.141592f * GEAR_D) * 360.0f)
-#define DOWN_ANGLE3  (4.0f / (3.141592f * GEAR_D) * 360.0f)
-#define DOWN_ANGLE4  (4.0f / (3.141592f * GEAR_D) * 360.0f)
+#define DOWN_ANGLE1  (10.0f / (3.141592f * GEAR_D) * 360.0f)
+#define DOWN_ANGLE2  (10.0f / (3.141592f * GEAR_D) * 360.0f)
+#define DOWN_ANGLE3  (10.0f / (3.141592f * GEAR_D) * 360.0f)
+#define DOWN_ANGLE4  (10.0f / (3.141592f * GEAR_D) * 360.0f)
+
+//测试
+
+//#define RISE_ANGLE1  20.0f
+//#define RISE_ANGLE2  20.0f
+//#define RISE_ANGLE3  20.0f
+//#define RISE_ANGLE4  20.0f
+
+//#define DOWN_ANGLE1  0.0f
+//#define DOWN_ANGLE2  0.0f
+//#define DOWN_ANGLE3  0.0f
+//#define DOWN_ANGLE4  0.0f
 
 #define RESET_ANGLE  (30.0f / (3.141592f * GEAR_D) * 360.0f)
 
@@ -36,41 +47,57 @@
 #define CURRENT_SLEW_UP_MA     2000
 #define CURRENT_SLEW_DOWN_MA   1500
 
-/* 目标角度分段逼近（防止 up/down 一键把目标从 0 跳到 ±两万多转子度）：
- *   POS_SLEW_FULL_STROKE_MS —— 走完整段行程（RISE_ANGLE = 300 mm）用多少 ms；
- *   POS_SLEW_STEP_DEG       —— 换算成"每 1 ms 目标最多前进多少转子度"。
- * 四个电机每拍用同一个步长，所以四路目标的绝对值始终相等，
- * 只有方向按安装镜像（1、4 反向），四条腿就能一直保持同一角度。
- * 想整体快/慢，只改 POS_SLEW_FULL_STROKE_MS 一个数即可。 */
+/* 310 mm 升降行程按 1 ms 控制周期分段，步长单位为 M3508 转子角度。
+ * 四路共用同一步长，按安装方向对 1、4 号取反。 */
 #define POS_SLEW_FULL_STROKE_MS   500.0f
-#define POS_SLEW_STEP_DEG         ((float)(RISE_ANGLE1 * RATIO) / POS_SLEW_FULL_STROKE_MS)
+#define POS_SLEW_STEP_DEG         (RISE_ANGLE1 * M3508_GEAR_RATIO / POS_SLEW_FULL_STROKE_MS)
 
-M2006_Motor chassis_motor[APP_M2006_NUM]={0};
+M3508_Motor chassis_motor[APP_M3508_NUM]={0};
 VESC_Motor vesc_motor[APP_VESC_NUM]={0};
 M2006_Motor guide_motor[1]={0};
+static int32_t can1_motor_status = SER_ERR_STATE;
 extern volatile float g_chassis_dt_s;   /* 周期，单位 秒   */
 
-static pid_type chassis_out_pid[APP_M2006_NUM]={0};
-static pid_type chassis_in_pid[APP_M2006_NUM]={0};
+static pid_type chassis_out_pid[APP_M3508_NUM]={0};
+static pid_type chassis_in_pid[APP_M3508_NUM]={0};
 
 static pid_type guide_out_pid[1]={0};
 static pid_type guide_in_pid[1]={0};
 
 /* 上一拍真正下发的电流指令（mA），变化率限制的基准 */
-static int32_t chassis_current_cmd[APP_M2006_NUM]={0};
+static int32_t chassis_current_cmd[APP_M3508_NUM]={0};
 
 /* 目标角度：req = 上层请求的最终目标，cmd = 本拍实际下发的目标（分段逼近 req） */
-static float chassis_target_req[APP_M2006_NUM]={0};
-static float chassis_target_cmd[APP_M2006_NUM]={0};
+static float chassis_target_req[APP_M3508_NUM]={0};
+static float chassis_target_cmd[APP_M3508_NUM]={0};
 
-void chassis_rise_init(){
-    BSP_CAN_Init(BSP_CAN_BUS_1);
-    BSP_CAN_Init(BSP_CAN_BUS_2);
-	M2006_Motor_Struct_Init(&chassis_motor[0], BSP_CAN_BUS_1, 1);
-    M2006_Motor_Struct_Init(&chassis_motor[1], BSP_CAN_BUS_1, 2);
-	M2006_Motor_Struct_Init(&chassis_motor[2], BSP_CAN_BUS_1, 3);
-	M2006_Motor_Struct_Init(&chassis_motor[3], BSP_CAN_BUS_1, 4);
-    M2006_Motor_Struct_Init(&guide_motor[0], BSP_CAN_BUS_1, 5);
+/* CAN1 共用接收回调，升降和导向分别占用 0x200 和 0x1FF。 */
+static int32_t init_can1_motors(void)
+{
+    int32_t ret;
+
+    for (uint8_t i = 0u; i < APP_M3508_NUM; i++) {
+        ret = M3508_Motor_Struct_Init(&chassis_motor[i], BSP_CAN_BUS_1, (uint8_t)(i + 1u));
+        if (ret != SER_OK) { return ret; }
+    }
+    ret = M2006_Motor_Struct_Init(&guide_motor[0], BSP_CAN_BUS_1, 5u);
+    if (ret != SER_OK) { return ret; }
+
+    ret = M3508_CAN_Router_Init(BSP_CAN_BUS_1);
+    if (ret != SER_OK) { return ret; }
+    ret = M2006_CAN_Router_Init(BSP_CAN_BUS_1);
+    if (ret != SER_OK) { return ret; }
+    ret = CAN_Router_M3508(chassis_motor, APP_M3508_NUM);
+    if (ret != SER_OK) { return ret; }
+    ret = CAN_Router_M2006(guide_motor, 1u);
+    if (ret != SER_OK) { return ret; }
+
+    /* BSP_CAN_Init 会立即开启 FIFO0 中断，必须先让两组路由都能接收反馈。 */
+    return BSP_CAN_Init(BSP_CAN_BUS_1);
+}
+
+void chassis_rise_init(void){
+    can1_motor_status = init_can1_motors();
 
     VESC_Motor_Struct_Init(&vesc_motor[0], BSP_CAN_BUS_2, 91);   //右上
 	VESC_Motor_Struct_Init(&vesc_motor[1], BSP_CAN_BUS_2, 121);  //左上
@@ -94,85 +121,80 @@ void chassis_rise_init(){
     PID_init(&guide_in_pid[0], 4.0f, 0.1f, 0.0f);
 
     /* 上电 / 重新初始化：电流与目标基准清零，从当前位置平滑起步 */
-    for (uint8_t i = 0u; i < (uint8_t)APP_M2006_NUM; i++)
+    for (uint8_t i = 0u; i < (uint8_t)APP_M3508_NUM; i++)
     {
         chassis_current_cmd[i] = 0;
         chassis_target_req[i]  = 0.0f;
         chassis_target_cmd[i]  = 0.0f;
     }
 
-    M2006_CAN_Router_Init(BSP_CAN_BUS_1);
-    CAN_Router_M2006(chassis_motor, APP_M2006_NUM);   /* 底盘 4 个：ID 1~4 */
-    CAN_Router_M2006(guide_motor,   1u);              /* 导向 1 个：ID 5   */
-
     VESC_CAN_Router_Init(BSP_CAN_BUS_2);
     CAN_Router_VESC(vesc_motor, APP_VESC_NUM);
+    BSP_CAN_Init(BSP_CAN_BUS_2);
 }
 
-/* 上层只"请求"目标：写进 chassis_target_req[]，
- * 真正送给 PID 的目标由 chassis_target_cmd[] 分段逼近（见 M2006_angle_set），
- * 这样 up/down 一键不会把目标从 0 直接跳到两万多转子度。 */
-static void set_angle(uint8_t idx, float target_angle){
-    if (idx >= (uint8_t)APP_M2006_NUM) { return; }
-    chassis_target_req[idx] = target_angle;
+/* 机械行程先换算为输出轴角度，位置环使用转子角度。 */
+static void set_angle(uint8_t idx, float output_angle_deg){
+    if (idx >= (uint8_t)APP_M3508_NUM) { return; }
+    chassis_target_req[idx] = output_angle_deg * M3508_GEAR_RATIO;
 }
 
 static void up_one(){
-   set_angle(0u, -RISE_ANGLE1 * RATIO);
+   set_angle(0u, -RISE_ANGLE1);
 }
 
 static void up_two(){
-   set_angle(1u, RISE_ANGLE2 * RATIO);
+   set_angle(1u, RISE_ANGLE2);
 }
 
 static void up_three(){
-   set_angle(2u, RISE_ANGLE3 * RATIO);
+   set_angle(2u, -RISE_ANGLE3);
 }
 
 static void up_four(){
-   set_angle(3u, -RISE_ANGLE4 * RATIO);
+   set_angle(3u, RISE_ANGLE4);
 }
 
 static void down_one(){
-   set_angle(0u, -DOWN_ANGLE1 * RATIO);
+   set_angle(0u, -DOWN_ANGLE1);
 }
 
 static void down_two(){
-   set_angle(1u, DOWN_ANGLE2 * RATIO);
+   set_angle(1u, DOWN_ANGLE2);
 }
 
 static void down_three(){
-   set_angle(2u, DOWN_ANGLE3 * RATIO);
+   set_angle(2u, -DOWN_ANGLE3);
 }
 
 static void down_four(){
-   set_angle(3u, -DOWN_ANGLE4 * RATIO);
+   set_angle(3u, DOWN_ANGLE4);
 }
 
 static void reset_one(){
-   set_angle(0u, -RESET_ANGLE * RATIO);
+   set_angle(0u, -RESET_ANGLE);
 }
 
 static void reset_two(){
-   set_angle(1u, RESET_ANGLE * RATIO);
+   set_angle(1u, RESET_ANGLE);
 }
 
 static void reset_three(){
-   set_angle(2u, RESET_ANGLE * RATIO);
+   set_angle(2u, -RESET_ANGLE);
 }
 
 static void reset_four(){
-   set_angle(3u, -RESET_ANGLE * RATIO);
+   set_angle(3u, RESET_ANGLE);
 }
 
-static void M2006_angle_set(uint8_t idx, M2006_Motor *motor, pid_type *out_pid, pid_type *in_pid)
+static void M3508_angle_set(uint8_t idx, M3508_Motor *motor, pid_type *out_pid, pid_type *in_pid)
 {
     int32_t target;
     int32_t cmd;
     float   req;
     float   now;
 
-    if ((motor == 0) || (out_pid == 0) || (in_pid == 0) || (idx >= (uint8_t)APP_M2006_NUM)) { return; }
+    if ((motor == 0) || (out_pid == 0) || (in_pid == 0) || (idx >= APP_M3508_NUM)) { return; }
 
     /* 目标分段逼近：本拍目标最多朝 req 走 POS_SLEW_STEP_DEG，
      * 四路用同一个步长 => 目标绝对值一直相等，四条腿同步升降。 */
@@ -224,7 +246,7 @@ static void M2006_angle_set(uint8_t idx, M2006_Motor *motor, pid_type *out_pid, 
     }
 
     chassis_current_cmd[idx] = cmd;
-    M2006_Motor_SetCurrent(motor, cmd);
+    M3508_Motor_SetCurrent(motor, cmd);
 }
 
 void chassis_up_all(){
@@ -272,22 +294,39 @@ void chassis_reset_all(){
 
 
 
-void chassis_pid(){
+void chassis_pid(void){
+    static uint8_t diag_div = 0u;
+    uint8_t tx_locked;
     float values[17]={0};                                   /* 16 路电机 + 1 路 dt */
-    for(uint8_t i=0;i<APP_M2006_NUM;i++){
-        M2006_angle_set(i, &chassis_motor[i], &chassis_out_pid[i], &chassis_in_pid[i]);
-        values[i] = chassis_motor[i].RxData.Current_mA/1000.0f;
-        values[i+4] = chassis_in_pid[i].pidoutput/1000.0f;   /* 变化率限制后的实际指令 */
-        values[i+8] = chassis_out_pid[i].target_val/RATIO;
+    /* 仅为 CAN1 启动 Bus-Off 恢复，故障后本次上电不再发送电流帧。 */
+    if (diag_div == 0u) {
+        if (can1_motor_status == SER_OK) {
+            (void)BSP_CAN_RecoverIfBusOff(BSP_CAN_BUS_1);
+        }
+        BSP_CAN_UpdateDiagnostics(BSP_CAN_BUS_1);
+        BSP_CAN_UpdateDiagnostics(BSP_CAN_BUS_2);
+    }
+    if (++diag_div >= 100u) { diag_div = 0u; }
+    if (can1_motor_status != SER_OK) { return; }
+    tx_locked = BSP_CAN_IsTxLocked(BSP_CAN_BUS_1);
+    for (uint8_t i = 0u; i < APP_M3508_NUM; i++) {
+        if (tx_locked) {
+            M3508_Motor_Stop(&chassis_motor[i]);  /* 只清本地指令，保留反馈和 VOFA */
+        } else {
+            M3508_angle_set(i, &chassis_motor[i], &chassis_out_pid[i], &chassis_in_pid[i]);
+        }
+        values[i] = chassis_motor[i].RxData.Output_Current_A;
+        values[i+4] = chassis_motor[i].Target_Current / 1000.0f;  /* 限斜率后的电流指令 */
+        values[i+8] = chassis_out_pid[i].target_val / M3508_GEAR_RATIO;
         values[i+12] = chassis_motor[i].RxData.Total_Output_Angle_Deg;
     }
     values[16] = g_chassis_dt_s;
     VOFA_Print_Csv(values, 17);
-    M2006_Motor_SendCurrents(chassis_motor, APP_M2006_NUM);
+    if (!tx_locked) { (void)M3508_Motor_SendCurrents(chassis_motor, APP_M3508_NUM); }
 }
 
 static void guide_angle_set(float target_angle){
-    guide_out_pid[0].target_val     = target_angle * RATIO;
+    guide_out_pid[0].target_val = target_angle * M2006_GEAR_RATIO;
 }
 
 void guide_forward(){
@@ -306,7 +345,12 @@ void guide_forwar_down(){
     guide_angle_set(GUIDE_FORWARD_DOWN_ANGLE);
 }
 
-void guide_pid(){
+void guide_pid(void){
+    if (can1_motor_status != SER_OK) { return; }
+    if (BSP_CAN_IsTxLocked(BSP_CAN_BUS_1)) {
+        M2006_Motor_Stop(&guide_motor[0]);
+        return;
+    }
     guide_in_pid[0].target_val = PID_realize(&guide_out_pid[0], guide_motor[0].RxData.Total_Rotor_Angle_Deg);
     guide_in_pid[0].pidoutput = PID_realize(&guide_in_pid[0], (float)guide_motor[0].RxData.Speed_Rpm);
 
