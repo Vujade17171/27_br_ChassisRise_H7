@@ -24,6 +24,11 @@ void PID_init(pid_type *pid,float Kp,float Ki,float Kd);
 
 float PID_realize(pid_type  * pid,float actual_val);
 
+/* 单独启用抗饱和 PI。i_limit 限制 Ki * err_sum，单位与输出相同。 */
+float PI_realize_limited(pid_type *pid, float actual_val, float i_limit);
+
+/* 前馈与 PI 一起参与抗饱和及总输出限幅，i_limit 仍只限制积分项。 */
+float PI_realize_limited_ff(pid_type *pid, float actual_val, float i_limit, float feedforward);
 
 #endif
 

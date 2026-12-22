@@ -854,6 +854,16 @@
               <FilePath>..\ser\algo\chassis_rise.h</FilePath>
             </File>
             <File>
+              <FileName>lift_profile.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\ser\algo\lift_profile.c</FilePath>
+            </File>
+            <File>
+              <FileName>lift_profile.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\ser\algo\lift_profile.h</FilePath>
+            </File>
+            <File>
               <FileName>pid.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\ser\algo\pid.c</FilePath>
