@@ -27,6 +27,15 @@ void chassis_down_3_4(void);
 void chassis_reset_all(void);
 void chassis_pid(void);
 
+/* 自动上下台阶专用。上台分组收腿，下台分组伸腿后同步收回。 */
+typedef enum { LIFT_PAIR_12 = 0, LIFT_PAIR_34 = 1 } LiftPair;
+void chassis_step_raise(void);
+void chassis_step_retract(LiftPair pair, uint8_t trailing);
+void chassis_step_extend(LiftPair pair);
+void chassis_step_lower(void);
+void guide_step_down(int sign);
+void chassis_step_hold(void);
+
 void guide_forward(void);
 void guide_backward(void);
 void guide_reset(void);

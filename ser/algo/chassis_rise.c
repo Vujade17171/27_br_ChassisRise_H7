@@ -8,19 +8,10 @@
 
 #define APP_VESC_NUM          4u        //VESC电机数量
 
-/* 导向机构保持原来的齿轮和行程。 */
-#define GEAR_D 52.0f
-
-#define GUIDE_FORWARD_ANGLE -75.0f / (3.141592f * GEAR_D) * 360.0f
-#define GUIDE_BACKWARD_ANGLE 75.0f / (3.141592f * GEAR_D) * 360.0f
-
-#define GUIDE_FORWARD_DOWN_ANGLE -50.0f / (3.141592f * GEAR_D) * 360.0f
-#define GUIDE_BACKWARD_DOWN_ANGLE 50.0f / (3.141592f * GEAR_D) * 360.0f
-
 /* 位置环使用转子角度，速度环使用转子 rpm（1 rpm = 6 °/s）。 */
-#define ROTOR_DEG_PER_MM  (360.0f * M3508_GEAR_RATIO / (PI * LIFT_GEAR_DIAMETER_MM))
-#define RPM_PER_MM_S      (ROTOR_DEG_PER_MM / 6.0f)
-#define LIFT_MAX_DT_S     0.005f   /* 长时间阻塞后不一次追补整段位移 */
+#define ROTOR_DEG_PER_MM  (360.0f * M3508_GEAR_RATIO / (PI * LIFT_GEAR_DIAMETER_MM))  /* 升降每移动 1 mm 对应的转子角度（°） */
+#define RPM_PER_MM_S      (ROTOR_DEG_PER_MM / 6.0f)  /* 升降速度每增加 1 mm/s 对应的转子转速增量（rpm） */
+#define LIFT_MAX_DT_S     0.005f     /* 单次轨迹更新的时间上限（s），避免任务阻塞后一次补走过长行程 */
 
 M3508_Motor chassis_motor[APP_M3508_NUM]={0};
 VESC_Motor vesc_motor[APP_VESC_NUM]={0};
@@ -39,6 +30,7 @@ LiftProfile g_lift_profile;
 static float lift_request_mm[2];
 static const float lift_sign[APP_M3508_NUM] = {-1.0f, 1.0f, -1.0f, 1.0f};
 static uint8_t lift_sync_requested;
+static enum { LIFT_MANUAL, LIFT_STEP, LIFT_STEP_TRAIL, LIFT_EXTEND, LIFT_LOWER } lift_mode;
 
 /* 每周期先读取四路反馈。同步、位置环和重力估算共用同一批数据。 */
 typedef struct {
@@ -123,20 +115,20 @@ void chassis_rise_init(void){
     VESC_Motor_Struct_Init(&vesc_motor[3], BSP_CAN_BUS_2, 103);   //右下	
 
 
-    PID_init(&chassis_out_pid[0], 10.55f,0.0f, 0.0f);
-    PID_init(&chassis_in_pid[0], 3.3f, 0.20f, 0.0f);
+    PID_init(&chassis_out_pid[0], 10.55f,0.0f, 0.0f);   /* 1 号升降电机位置环，依次为 Kp、Ki、Kd */
+    PID_init(&chassis_in_pid[0], 3.3f, 0.20f, 0.0f);    /* 1 号升降电机速度环，依次为 Kp、Ki、Kd */
 
-    PID_init(&chassis_out_pid[1], 10.55f,0.0f, 0.0f);
-    PID_init(&chassis_in_pid[1], 3.3f, 0.20f, 0.0f);
+    PID_init(&chassis_out_pid[1], 10.55f,0.0f, 0.0f);   /* 2 号升降电机位置环，依次为 Kp、Ki、Kd */
+    PID_init(&chassis_in_pid[1], 3.3f, 0.20f, 0.0f);    /* 2 号升降电机速度环，依次为 Kp、Ki、Kd */
 
-    PID_init(&chassis_out_pid[2], 10.55f,0.0f, 0.0f);
-    PID_init(&chassis_in_pid[2], 3.3f, 0.20f, 0.0f);
+    PID_init(&chassis_out_pid[2], 10.55f,0.0f, 0.0f);   /* 3 号升降电机位置环，依次为 Kp、Ki、Kd */
+    PID_init(&chassis_in_pid[2], 3.3f, 0.20f, 0.0f);    /* 3 号升降电机速度环，依次为 Kp、Ki、Kd */
 
-	PID_init(&chassis_out_pid[3], 10.55f,0.0f, 0.0f);
-    PID_init(&chassis_in_pid[3], 4.0f, 0.30f, 0.0f);
+    PID_init(&chassis_out_pid[3], 10.55f,0.0f, 0.0f);   /* 4 号升降电机位置环，依次为 Kp、Ki、Kd */
+    PID_init(&chassis_in_pid[3], 4.0f, 0.30f, 0.0f);    /* 4 号升降电机速度环，依次为 Kp、Ki、Kd */
 //----------------------------------------------------------
-    PID_init(&guide_out_pid[0], 10.0f,0.0f, 0.0f);
-    PID_init(&guide_in_pid[0], 4.0f, 0.1f, 0.0f);
+    PID_init(&guide_out_pid[0], 10.0f,0.0f, 0.0f);      /* 导向电机位置环，依次为 Kp、Ki、Kd */
+    PID_init(&guide_in_pid[0], 4.0f, 0.1f, 0.0f);       /* 导向电机速度环，依次为 Kp、Ki、Kd */
 
     /* 首帧编码器为零点，目标从静止起步。 */
     LiftProfile initial = {0};
@@ -147,6 +139,7 @@ void chassis_rise_init(void){
     sync.scale = sync.target_scale = 1.0f;
     g_lift_sync = sync;
     lift_sync_requested = 0u;
+    lift_mode = LIFT_MANUAL;
     g_lift_profile = initial;
     lift_request_mm[0] = lift_request_mm[1] = 0.0f;
     for (uint8_t i = 0; i < APP_M3508_NUM; ++i) {
@@ -162,13 +155,51 @@ void chassis_rise_init(void){
 }
 
 /* 指令只更新终点。即使遥控每毫秒重复发送，轨迹也只在 chassis_pid 中推进一次。 */
-void chassis_up_all(void)    { lift_sync_requested = 1u; lift_request_mm[0] = lift_request_mm[1] = LIFT_UP_MM; }
-void chassis_down_all(void)  { lift_sync_requested = 1u; lift_request_mm[0] = lift_request_mm[1] = LIFT_DOWN_MM; }
-void chassis_reset_all(void) { lift_sync_requested = 0u; lift_request_mm[0] = lift_request_mm[1] = LIFT_RESET_MM; }
-void chassis_up_1_2(void)    { lift_sync_requested = 0u; lift_request_mm[0] = LIFT_UP_MM; }
-void chassis_up_3_4(void)    { lift_sync_requested = 0u; lift_request_mm[1] = LIFT_UP_MM; }
-void chassis_down_1_2(void)  { lift_sync_requested = 0u; lift_request_mm[0] = LIFT_DOWN_MM; }
-void chassis_down_3_4(void)  { lift_sync_requested = 0u; lift_request_mm[1] = LIFT_DOWN_MM; }
+static void request_all(float mm, uint8_t sync)
+{
+    lift_mode = LIFT_MANUAL;
+    lift_sync_requested = sync;
+    lift_request_mm[0] = lift_request_mm[1] = mm;
+}
+
+static void request_pair(LiftPair pair, float mm)
+{
+    lift_mode = LIFT_MANUAL;
+    lift_sync_requested = 0u;
+    lift_request_mm[pair] = mm;
+}
+
+void chassis_up_all(void)    { request_all(LIFT_UP_MM, 1u); }
+void chassis_down_all(void)  { request_all(LIFT_DOWN_MM, 1u); }
+void chassis_reset_all(void) { request_all(LIFT_RESET_MM, 0u); }
+void chassis_up_1_2(void)    { request_pair(LIFT_PAIR_12, LIFT_UP_MM); }
+void chassis_up_3_4(void)    { request_pair(LIFT_PAIR_34, LIFT_UP_MM); }
+void chassis_down_1_2(void)  { request_pair(LIFT_PAIR_12, LIFT_DOWN_MM); }
+void chassis_down_3_4(void)  { request_pair(LIFT_PAIR_34, LIFT_DOWN_MM); }
+
+void chassis_step_raise(void)
+{
+    request_all(STEP_LIFT_UP_MM, 1u);
+    lift_mode = LIFT_STEP;
+}
+
+void chassis_step_retract(LiftPair pair, uint8_t trailing)
+{
+    request_pair(pair, STEP_LIFT_DOWN_MM);
+    lift_mode = trailing ? LIFT_STEP_TRAIL : LIFT_STEP;
+}
+
+void chassis_step_extend(LiftPair pair)
+{
+    request_pair(pair, STEP_LIFT_UP_MM);
+    lift_mode = LIFT_EXTEND;
+}
+
+void chassis_step_lower(void)
+{
+    request_all(STEP_LIFT_DOWN_MM, 1u);
+    lift_mode = LIFT_LOWER;
+}
 
 static float limit_abs(float value, float limit)
 {
@@ -219,9 +250,17 @@ static void step_lift_profile(float dt_s)
     LiftProfile *p = &g_lift_profile;
     uint8_t retarget = p->goal_mm[0] != lift_request_mm[0] || p->goal_mm[1] != lift_request_mm[1];
     uint8_t stopping = p->braking || (retarget && p->speed_mm_s > 0.0);
-    uint8_t up_all = lift_sync_requested && lift_request_mm[0] == LIFT_UP_MM &&
+    float upper = lift_mode == LIFT_MANUAL ? LIFT_UP_MM : STEP_LIFT_UP_MM;
+    uint8_t up_all = lift_sync_requested && lift_request_mm[0] == upper &&
                      p->position_mm[0] == p->position_mm[1];
     float next_accel = up_all ? LIFT_UP_ACCEL_MM_S2 : LIFT_MAX_ACCEL_MM_S2;
+    if (lift_mode == LIFT_STEP_TRAIL && next_accel > STEP_TRAIL_ACCEL_MM_S2) {
+        next_accel = STEP_TRAIL_ACCEL_MM_S2;
+    } else if (lift_mode == LIFT_EXTEND && next_accel > DOWN_EXTEND_ACCEL_MM_S2) {
+        next_accel = DOWN_EXTEND_ACCEL_MM_S2;
+    } else if (lift_mode == LIFT_LOWER && next_accel > DOWN_LOWER_ACCEL_MM_S2) {
+        next_accel = DOWN_LOWER_ACCEL_MM_S2;
+    }
     /* 分组后两对起点可能不同，不能强行拉到同一高度。换向制动保留原时间倍率。 */
     uint8_t together = lift_sync_requested && !stopping &&
                        p->position_mm[0] == p->position_mm[1] &&
@@ -285,7 +324,7 @@ static void measure_lift_up(float dt_s)
         float speed = lift_sign[i] * lift_feedback[i].rpm / RPM_PER_MM_S;
         if (lift_feedback[i].fresh && speed > t->peak_speed_mm_s[i]) { t->peak_speed_mm_s[i] = speed; }
         if (fabsf((float)chassis_motor[i].Target_Current) >= 9900.0f) { t->near_limit_ms[i] += ms; }
-        if (fabsf(s->height_mm[i] - LIFT_UP_MM) > 1.0f) { in_band = 0u; }
+        if (fabsf(s->height_mm[i] - lift_request_mm[i / 2u]) > 1.0f) { in_band = 0u; }
     }
     if (!in_band) { t->in_band_since_ms = 0.0f; }
     else if (t->in_band_since_ms == 0.0f) { t->in_band_since_ms = t->elapsed_ms; }
@@ -403,7 +442,8 @@ static void M3508_angle_set(uint8_t idx, float dt_s)
         float error_mm = fabsf(position->err) / ROTOR_DEG_PER_MM;
         float stop_rpm;
         /* 轨迹结束时位置精确落在目标值。按组判断，另一组运动时仍可保持下位。 */
-        uint8_t down_hold = feedforward == 0.0f && g_lift_profile.position_mm[pair] == LIFT_DOWN_MM;
+        float lower = lift_mode == LIFT_MANUAL ? LIFT_DOWN_MM : STEP_LIFT_DOWN_MM;
+        uint8_t down_hold = feedforward == 0.0f && g_lift_profile.position_mm[pair] == lower;
         /* 先扣除按实测上升速度走半个过渡段的距离，静止时保留全部纠偏量。 */
         if (!down_hold && catching_up && sign * actual_rpm > 0.0f) {
             float reserve_mm = sign * actual_rpm / RPM_PER_MM_S * (0.0005f * LIFT_ACCEL_RAMP_MS);
@@ -477,6 +517,26 @@ static void guide_angle_set(float target_angle){
     guide_out_pid[0].target_val = target_angle * M2006_GEAR_RATIO;
 }
 
+/* 中止时冻结当前轨迹位置，不继续收腿，也不主动撤回支撑中的导向架。 */
+void chassis_step_hold(void)
+{
+    LiftProfile hold = {0};
+    hold.phase = 7u;
+    hold.accel_limit_mm_s2 = LIFT_MAX_ACCEL_MM_S2;
+    for (unsigned i = 0; i < 2; ++i) {
+        lift_request_mm[i] = (float)g_lift_profile.position_mm[i];
+        hold.position_mm[i] = hold.goal_mm[i] = lift_request_mm[i];
+    }
+    g_lift_profile = hold;
+    lift_sync_requested = 0u;
+    lift_mode = LIFT_STEP;
+    float angle = guide_motor[0].RxData.Total_Output_Angle_Deg;
+    if (guide_motor[0].RxData.RxCount && isfinite(angle)) {
+        float hold_limit = (GUIDE_LIMIT_MM - GUIDE_HOLD_MARGIN_MM) * 360.0f / (PI * GEAR_D);
+        guide_angle_set(limit_abs(angle, hold_limit));
+    }
+}
+
 void guide_forward(){
     guide_angle_set(GUIDE_FORWARD_ANGLE);
 }
@@ -489,8 +549,13 @@ void guide_reset(){
     guide_angle_set(0.0f);
 }
 
-void guide_forwar_down(){
-    guide_angle_set(GUIDE_FORWARD_DOWN_ANGLE);
+void guide_step_down(int sign)
+{
+    guide_angle_set(-sign * DOWN_GUIDE_MM / (PI * GEAR_D) * 360.0f);
+}
+
+void guide_forwar_down(void){
+    guide_step_down(1);
 }
 
 void guide_pid(void){
